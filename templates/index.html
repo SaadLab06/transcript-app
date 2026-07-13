@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Reel Transcriber</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: radial-gradient(1200px 800px at 20% -10%, #2a1454, #0b0620 55%, #05030f);
+    color: #e8e6f5; display: flex; justify-content: center; padding: 48px 20px;
+  }
+  .wrap { width: 100%; max-width: 720px; }
+  h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -0.02em; }
+  .sub { color: #9a94c2; margin: 0 0 28px; font-size: 14px; }
+  .card {
+    background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 14px; padding: 20px;
+    backdrop-filter: blur(12px);
+  }
+  .row { display: flex; gap: 10px; }
+  input[type=url] {
+    flex: 1; padding: 14px 16px; border-radius: 10px;
+    border: 1px solid rgba(255,255,255,0.12);
+    background: rgba(0,0,0,0.3); color: #fff; font-size: 15px;
+    outline: none; transition: border-color .15s;
+  }
+  input[type=url]:focus { border-color: #8b5cf6; }
+  button {
+    padding: 14px 22px; border-radius: 10px; border: 0;
+    background: linear-gradient(135deg, #8b5cf6, #ec4899);
+    color: #fff; font-weight: 600; font-size: 15px;
+    cursor: pointer; transition: transform .1s, opacity .15s;
+  }
+  button:hover:not(:disabled) { transform: translateY(-1px); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .status { margin-top: 18px; font-size: 14px; color: #b8b2da; min-height: 20px; }
+  .meta { display: flex; gap: 16px; font-size: 12px; color: #9a94c2; margin-top: 14px; }
+  .meta span strong { color: #e8e6f5; }
+  .transcript {
+    margin-top: 16px; padding: 18px 20px; border-radius: 10px;
+    background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.06);
+    line-height: 1.65; font-size: 15px;
+    max-height: 55vh; overflow: auto;
+  }
+  .transcript p { margin: 0 0 14px; }
+  .transcript p:last-child { margin-bottom: 0; }
+  .actions { display: flex; gap: 10px; margin-top: 12px; }
+  .error { color: #ff8a8a; }
+  .spinner {
+    display: inline-block; width: 14px; height: 14px;
+    border: 2px solid rgba(255,255,255,0.2); border-top-color: #e8e6f5;
+    border-radius: 50%; animation: spin 0.8s linear infinite;
+    vertical-align: middle; margin-right: 8px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .foot { margin-top: 16px; font-size: 12px; color: #6d6790; text-align: center; }
+  .copy {
+    margin-top: 10px; background: transparent; border: 1px solid rgba(255,255,255,0.12);
+    padding: 8px 14px; font-size: 13px; font-weight: 500;
+  }
+  .copy:hover:not(:disabled) { background: rgba(255,255,255,0.05); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Reel Transcriber</h1>
+  <p class="sub">Paste an Instagram reel URL. Runs Whisper locally — no API keys.</p>
+
+  <div class="card">
+    <form id="f" class="row">
+      <input id="url" type="url" placeholder="https://www.instagram.com/reel/..." required autofocus />
+      <button id="go" type="submit">Transcribe</button>
+    </form>
+    <div class="status" id="status"></div>
+    <div id="result" hidden>
+      <div class="meta">
+        <span>Language: <strong id="lang">-</strong></span>
+        <span>Duration: <strong id="dur">-</strong>s</span>
+        <span>Words: <strong id="words">-</strong></span>
+      </div>
+      <div class="transcript" id="text"></div>
+      <div class="actions">
+        <button class="copy" id="copy" type="button">Copy</button>
+        <button class="copy" id="download" type="button">Download .txt</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot">Model: <code>{{ model }}</code> &middot; runs offline via faster-whisper</div>
+</div>
+
+<script>
+const f = document.getElementById('f');
+const urlEl = document.getElementById('url');
+const go = document.getElementById('go');
+const statusEl = document.getElementById('status');
+const resultEl = document.getElementById('result');
+const langEl = document.getElementById('lang');
+const durEl = document.getElementById('dur');
+const wordsEl = document.getElementById('words');
+const textEl = document.getElementById('text');
+const copyBtn = document.getElementById('copy');
+const dlBtn = document.getElementById('download');
+
+let lastPlainText = '';
+let lastMeta = {};
+
+function toParagraphs(raw) {
+  const clean = raw
+    .replace(/[*_`#>~\[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const sentences = clean.match(/[^.!?]+[.!?]+|\S[^.!?]*$/g) || [clean];
+  const groups = [];
+  let buf = [];
+  for (const s of sentences) {
+    buf.push(s.trim());
+    if (buf.length >= 3) { groups.push(buf.join(' ')); buf = []; }
+  }
+  if (buf.length) groups.push(buf.join(' '));
+  return groups;
+}
+
+function renderTranscript(raw) {
+  textEl.innerHTML = '';
+  const paras = toParagraphs(raw);
+  for (const p of paras) {
+    const el = document.createElement('p');
+    el.textContent = p;
+    textEl.appendChild(el);
+  }
+  lastPlainText = paras.join('\n\n');
+}
+
+f.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const url = urlEl.value.trim();
+  if (!url) return;
+  go.disabled = true;
+  resultEl.hidden = true;
+  statusEl.innerHTML = '<span class="spinner"></span>Downloading and transcribing… (can take a minute)';
+  statusEl.className = 'status';
+  try {
+    const res = await fetch('/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Request failed');
+    lastMeta = { url, language: data.language, duration: data.duration };
+    langEl.textContent = data.language;
+    durEl.textContent = data.duration;
+    const raw = data.text || '(no speech detected)';
+    wordsEl.textContent = raw.split(/\s+/).filter(Boolean).length;
+    renderTranscript(raw);
+    resultEl.hidden = false;
+    statusEl.textContent = 'Done.';
+  } catch (err) {
+    statusEl.textContent = 'Error: ' + err.message;
+    statusEl.className = 'status error';
+  } finally {
+    go.disabled = false;
+  }
+});
+
+copyBtn.addEventListener('click', async () => {
+  await navigator.clipboard.writeText(lastPlainText);
+  copyBtn.textContent = 'Copied!';
+  setTimeout(() => copyBtn.textContent = 'Copy', 1500);
+});
+
+dlBtn.addEventListener('click', () => {
+  const header = `Transcript\nSource: ${lastMeta.url}\nLanguage: ${lastMeta.language}\nDuration: ${lastMeta.duration}s\n\n`;
+  const blob = new Blob([header + lastPlainText + '\n'], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  a.href = url;
+  a.download = `transcript-${stamp}.txt`;
+  document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+});
+</script>
+</body>
+</html>
